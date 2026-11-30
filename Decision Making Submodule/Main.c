@@ -99,12 +99,7 @@ struct controller {
     uint last_rocking_change_time; // stores how long it's been since we changed F or A so that we can compare with MIN_RESPONSE and
     uint time_since_stability;
 
-    bool initialized; // To check if we have recieved a first sample of measurements from the heartbeat and crying subgrou
-
-
-
-
-
+    bool initialized; // To check if we have recieved a first sample of measurements from the heartbeat and crying subgroup
 };
 
 bool SendMotorCommand(int frequency, int amplitude) {
@@ -115,8 +110,13 @@ bool SendMotorCommand(int frequency, int amplitude) {
     }
 }
 
+// static enum state st = INITIALIZATION; 
+// static int replay_index = 0;
+// static bool bad[5][5];
 
+// static void sim_on_command(struct controller *c, struct position pos, vin32_t now){
 
+// }
 
 void main (void) {
 

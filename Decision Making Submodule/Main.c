@@ -18,15 +18,15 @@ Todo:
 - Implement communication protocol into data for reciving and transmitting data (Alan)
 - Stress analysis
     - implement function for updating variable values for the incoming values recieved from heartbeat and crying
-    - implement function to determine stress level
-    - implement function for checking if stress is stable
-    - implement function for using derivative to calculate how much the stress is decreasing
+    -DONE- implement function to determine stress level (Thera)
+    -DONE- implement function for checking if stress is stable (Arsenijs)
+    -DONE- implement function for using derivative to calculate how much the stress is decreasing (Thera)
     - implement function for stability reference (which updates automatically depending on how the stress function goes)
+    -DONE- implement function that compares current stress level to stress level of previous matrix position (Thera)
 - Pathfinding and Actual Decision making
-    - implement function for next decision to be carried out
-    - record previously attempted decisions that were successful (for backlog)
-    - Implement a function to check if one neighbouring cell works or not (say F-1) and if it doesn't revert back to previous cell and try A - 1
-- Implement panic recovery (essentially just coming back to previous cell after panic using the backlog)
+    - implement function for next decision to be carried out (Alan)
+    - record previously attempted decisions that were successful (for backlog) (Arsenijs)
+    -DONE- Implement panic recovery (essentially just coming back to previous cell after panic using the backlog) (Thera)
 
 
 */
@@ -58,7 +58,7 @@ struct pathstep { // Structure allows us to create of type struct pathstep which
     float crying;
 };
 
-/* we use enumerations here as a way to keep track of what task we are doing as of now instead of using int state for values that correspond to different tasks*/
+/* we use enumerations here as a way to keep track of what task we are doing as of now instead of using int state for values that correspond to different tasks (this does the same without us having to do it manually)*/
 
 enum state {
 
@@ -87,6 +87,7 @@ struct controller {
 
     float current_bpm; // These two variables hold the current BPM and crying level
     float current_crying;
+    int current_stress_level;
 
     float baseline_bpm; // These two variables are recorded just before changing the rocking motion (F or A) to be able to compare this with the new values to check if it lead to a decrease or not
     float baseline_crying;
@@ -100,9 +101,14 @@ struct controller {
     uint time_since_stability;
 
     bool initialized; // To check if we have recieved a first sample of measurements from the heartbeat and crying subgroup
+
+    enum state current_state;
+
+
+
 };
 
-bool SendMotorCommand(int frequency, int amplitude) {
+void SendMotorCommand(int frequency, int amplitude) {
     if ((frequency < 1 || frequency > 5) || (amplitude < 1 || amplitude > 5)) {
         return false;
     } else {
@@ -110,15 +116,13 @@ bool SendMotorCommand(int frequency, int amplitude) {
     }
 }
 
-// static enum state st = INITIALIZATION; 
-// static int replay_index = 0;
-// static bool bad[5][5];
 
-// static void sim_on_command(struct controller *c, struct position pos, vin32_t now){
 
-// }
 
 int determineStressLevel(float current_bpm, float current_crying){
+    //the input values current_bpm and current_crying have to be percentages
+    //the stress level of the heartbeat is 10%-20% at k1, 20%-30% at k2 etc.
+    // the stress level of crying is 0%-20% at k1, 20%-40% at k2 etc. and from k6 on it is at 100%. since the crying submodule probably won't give exactly 100%, there's a 10% buffer (I programmed k6+ as though it is 90%-100% crying volume).
     int stressLevel;
     if (current_bpm >= 10 && current_bpm < 20 && current_crying >= 0 && current_crying < 20){
         stressLevel = 1;
@@ -135,7 +139,7 @@ int determineStressLevel(float current_bpm, float current_crying){
     if (current_bpm >= 50 && current_bpm < 60 && current_crying >= 80 && current_crying <= 100){
         stressLevel = 5;
     }
-    if (current_bpm >= 60 && current_bpm < 70 && current_crying >= 80 && current_crying <= 100){
+    if (current_bpm >= 60 && current_bpm < 70 && current_crying > 90 && current_crying <= 100){
         stressLevel = 6;
     }
     if (current_bpm >= 70 && current_bpm < 80 && current_crying > 90 && current_crying <= 100){
@@ -150,11 +154,183 @@ int determineStressLevel(float current_bpm, float current_crying){
     return stressLevel;
 }
 
-void main (void) {
+float stressDerivative(float current_bpm, float last_bpm, float current_crying, float last_crying, float time_difference){
+    //for this function, you need the current and last measurements of crying and heartbeat, and the time between the samples.
+    int stress_change_heartbeat;
+    int stress_change_crying;
+    int stress_change;
+    stress_change_heartbeat = (current_bpm - last_bpm)/time_difference;
+    stress_change_crying = (current_crying - last_crying)/time difference;
+    //when the stress is k1-k5, the stress change of crying is twice as big as the stress change of heartbeat. at k6-k9, crying doesnt change.
+    if (stress_change_crying < stress_change_heartbeat){
+        stress_change = stress_change_heartbeat;
+    }
+    else{
+        stress_change = (stress_change_crying/2 + stress_change_heartbeat)/2;
+    }
+    return stress_change;
+}
+
+void pathfinding(struct controller *baby) {
+
+    initialization_FA (baby); // Initialization of Frequency and Amplitude at K9
+    bool check = new_cell(baby); // Program for decisions for testing next neighbouring cell
+
+    if (check == true) {
+
+        baby->baseline_bpm = baby->current_bpm;
+        baby->baseline_crying = baby->current_crying;
+
+        SendMotorCommand(baby->command.frequency, baby->command.amplitude);
+
+        baby->current_state = OBSERVATION;
+
+    } else {
+        int frequency = baby->path[baby->depth].position.frequency;
+        int amplitude = baby->path[baby->depth].position.amplitude;
+
+        if (frequency == 1 && amplitude == 1) {
+            baby->current_state = MAINTAIN;
+        } else {
+            baby->current_state = FAULT;
+    }
+    }
+
+    // Next program is to check if our change was successful or not
+    correct_cell (baby);
+
+
+
+}
+
+// Checking if new cell has changed
+bool new_cell (struct controller *baby) {
+
+    int frequency = baby->path[baby->depth].position.frequency;
+    int amplitude = baby->path[baby->depth].position.amplitude;
+
+    if (frequency > 1 && baby->freq_tried == false) {
+        baby->command.frequency = frequency - 1;
+        baby->command.amplitude = amplitude;
+
+        baby->freq_tried = true;
+        return true;
+    } else if (amplitude > 1 && baby->amp_tried == false) {
+        baby->command.amplitude = amplitude - 1;
+        baby->command.frequency = frequency;
+
+        baby->amp_tried = true;
+        return true;
+    } else {
+        return false;
+    }
+
+}
+
+void initialization_FA (struct controller *baby) {
+    baby->path[0].position.frequency = 5;
+    baby->path[0].position.amplitude = 5;
+
+    baby->command = baby.path[0].position;
+
+    baby->current_state = INITIALIZATION;
+
+
+}
+
+// Function for updating if it is the correct cell
+void correct_cell (struct controller *baby) {
+
+    baby->depth++;
+    baby->path[baby->depth].position = baby->command;
+
+    // Changes the associated bpm and crying of the path depth to the current one as a reference for when we do backtracking from K9 in case of panic
+    baby->path[baby->depth].bpm = baby->current_bpm;
+    baby->path[baby->depth].crying = baby->current_crying;
+
+    if (baby->depth > baby->knownDepth) {
+        baby->knownDepth = baby->depth;
+    }
+
+    baby->freq_tried = false;
+    baby->amp_tried = false;
+}
+
+void incorrect_cell (struct controller *baby) {
+    baby->command = baby->path[baby->depth].position;
+
+    if (SendMotorCommand(baby->command.frequency,
+                         baby->command.amplitude)) {
+
+        baby->current_state = RETURN_PREVIOUS_STEP;
+
+    } else {
+        baby->current_state = FAULT;
+    }
+}
+
+// --Function for checking if stress is stable--
+// *This function has to be called in a loop that runs it every sample interval*
+bool is_stable (struct controller *baby){
+    baby->time_since_stability += SAMPLE_INTERVAL; //Every sample round +200ms
+
+    if (baby->time_since_stability < STABILITY_TIME){
+        return false; //Ends function if 2000ms haven't passed yet and it is too early to judge baby stress.
+    }
+
+    int reference_level = determineStressLevel(baby->stability_reference_bpm, baby->stability_reference_crying); //Use of other function to get reference baby stress for the given cell.
+
+    if (baby->current_stress_level != reference_level){ //Triggering response if baby stress level is different from expected.
+        baby->current_state = RETURN_PREVIOUS_STEP;
+        return false;
+    }
+    return true;
+}
+
+void panicRecovery(struct position current_position, char last_direction){
+//char last_direction should be updated every time a move through the matrix is made, being either L (left) or U (up).
+//last_direction does not have to be updated after a panic recovery
+//this is only the going back part. it does not backlog, track the amount of recoveries made or anything.
+    if (last_direction == 'L'){
+        position->frequency--;
+    }
+    if(last_direction == 'U'){
+        position->amplitude--;
+    }
+}
+
+bool compareStressLevels(float current_stress_level, float previous_stress_level){
+    //the inputs needed are the stress level from the previous matrix position and the current stress level (make sure there's enough time in between!!)
+    //the function will return true if the stress level has decreased
+    if (current_stress_level < previous_stress_level){
+        return true;
+    }
+    else{
+        return false;
+    }
+}
+
+//--Function for recording previous successful attempts into backlog--
+void record_success (struct controller *baby){
+
+}
+
+int main (void) {
 
     struct controller baby = {0}; // Initialising variable baby and the characteristic variables of the structures to 0.
     baby.depth = 0;
     baby.knownDepth = 0;
+
+
+
+
+
+    baby.current_stress_level = determineStressLevel(baby.current_bpm, baby.current_crying);
+
+    pathfinding{&baby};
+
+
+
 
 
 

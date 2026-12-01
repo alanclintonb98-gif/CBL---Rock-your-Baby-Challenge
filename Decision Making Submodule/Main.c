@@ -118,6 +118,38 @@ bool SendMotorCommand(int frequency, int amplitude) {
 
 // }
 
+int determineStressLevel(float current_bpm, float current_crying){
+    int stressLevel;
+    if (current_bpm >= 10 && current_bpm < 20 && current_crying >= 0 && current_crying < 20){
+        stressLevel = 1;
+    }
+    if (current_bpm >= 20 && current_bpm < 30 && current_crying >= 20 && current_crying < 40){
+        stressLevel = 2;
+    }
+    if (current_bpm >= 30 && current_bpm < 40 && current_crying >= 40 && current_crying < 60){
+        stressLevel = 3;
+    }
+    if (current_bpm >= 40 && current_bpm < 50 && current_crying >= 60 && current_crying < 80){
+        stressLevel = 4;
+    }
+    if (current_bpm >= 50 && current_bpm < 60 && current_crying >= 80 && current_crying <= 100){
+        stressLevel = 5;
+    }
+    if (current_bpm >= 60 && current_bpm < 70 && current_crying >= 80 && current_crying <= 100){
+        stressLevel = 6;
+    }
+    if (current_bpm >= 70 && current_bpm < 80 && current_crying > 90 && current_crying <= 100){
+        stressLevel = 7;
+    }
+    if (current_bpm >= 80 && current_bpm < 90 && current_crying > 90 && current_crying <= 100){
+        stressLevel = 8;
+    }
+    if (current_bpm >= 90 && current_bpm <= 100 && current_crying > 90 && current_crying <= 100){
+        stressLevel = 9;
+    }
+    return stressLevel;
+}
+
 void main (void) {
 
     struct controller baby = {0}; // Initialising variable baby and the characteristic variables of the structures to 0.

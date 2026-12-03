@@ -1,0 +1,86 @@
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h> 
+#include <libpynq.h>
+#include <pinmap.h>
+#include <switchbox.h>
+#include <display.h>
+
+int main(void) {
+    pynq_init();
+    
+    // 1. Initialize the display
+    display_t display;
+    display_init(&display);
+    
+    // 2. Initialize the font (Adjust path if your project folder structure differs)
+    FontxFile fx16G[2];
+    InitFontx(fx16G, "../../fonts/ILGH16XB.FNT", ""); 
+    displaySetFontDirection(&display, TEXT_DIRECTION0);
+    
+    switchbox_set_pin(IO_AR0, SWB_PWM0);
+    
+    uint32_t dc = 800;
+    pwm_init(PWM0, dc); 
+    pwm_set_period(PWM0, 1000);
+
+    uint32_t step_size = 100;
+    
+    char buf_dc[32];
+    char buf_freq[32];
+    char buf_amp[32];
+
+    while(1) {
+        pwm_set_duty_cycle(PWM0, dc); 
+        
+        uint32_t dc_percent = (dc * 100) / 1000;
+        
+        float frequency = 0.0;
+        int amplitude = 0;
+
+        if (dc_percent <= 10) {
+            frequency = 0.20;
+            amplitude = 20;
+        } else if (dc_percent <= 30) {
+            frequency = 0.35;
+            amplitude = 40;
+        } else if (dc_percent <= 50) {
+            frequency = 0.50;
+            amplitude = 60;
+        } else if (dc_percent <= 70) {
+            frequency = 0.65;
+            amplitude = 80;
+        } else if (dc_percent <= 90) {
+            frequency = 0.70;
+            amplitude = 100;
+        }
+               
+        // 3. Format strings for the LCD
+        snprintf(buf_dc, sizeof(buf_dc), "Duty Cycle: %lu%%", dc_percent);
+        snprintf(buf_freq, sizeof(buf_freq), "Freq: %.2f Hz", frequency);
+        snprintf(buf_amp, sizeof(buf_amp), "Amp: %d%%", amplitude);
+        
+        // 4. Clear the screen (0x0000 is black) and draw the updated text
+        displayFillScreen(&display, 0x0000); 
+        
+        // 5. Draw the strings on the screen, spacing the Y coordinates by 30 pixels
+        displayDrawString(&display, fx16G, 10, 30, (uint8_t*)buf_dc, RGB_WHITE);
+        displayDrawString(&display, fx16G, 10, 60, (uint8_t*)buf_freq, RGB_WHITE);
+        displayDrawString(&display, fx16G, 10, 90, (uint8_t*)buf_amp, RGB_WHITE);
+        
+        dc -= step_size;
+        
+        if (dc < 100) {
+            dc = 800;
+        }
+  
+        sleep_msec(1000); 
+    }
+    
+    // 6. Clean up the display and PWM resources
+    display_destroy(&display);
+    pwm_destroy(PWM0);
+    pynq_destroy();
+    
+    return EXIT_SUCCESS;
+}

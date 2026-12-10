@@ -50,8 +50,8 @@ Todo:
 #define BPM_CHANGE_THRESHOLD 2.0f    // A minimum threshold for us to consider a change in stress level
 #define BPM_STABILITY_THRESHOLD 1.0f // The maximum tolerated variation from our stability reference for us to consider the measurements still stable
 #define BPM_MATCH_THRESHOLD 3.0f     // Tolerance for matching previously recorded BPM values when attemping recovery from panic block or jump from K9
+#define CRY_MATCH_THRESHOLD 5.0f     // same as the bpm one but for crying level
 #define CRY_CHANGE_THRESHOLD 5.0f    // A minimum threshold for us to consider a change in stress level for change in crying level
-#define BPM_STABILITY_THRESHOLD 1.0f
 #define STABILITY_TIME 2000
 #define CRY_STABILITY_THRESHOLD 2.0f
 
@@ -128,22 +128,46 @@ float calculateDerivative(float current_value, float previous_value)
     return derivative;
 }
 
-// --This is a simple function to check if the stress has changed over our waiting period (MIN_RESPOND) and it does it using the baseline values of the previous time and teh current values.--
+// --This is a simple function to check if the stress has changed over our waiting period (MIN_RESPOND) and it does it using the baseline values of the previous time and the current values.--
 bool is_stress_decreasing(struct controller *baby)
 {
 
     float bpm_decrease = baby->baseline_bpm - baby->current_bpm;
     float crying_decrease = baby->baseline_crying - baby->current_crying;
+    bool bpm_improved;
+    bool bpm_worsened;
+    bool crying_improved;
+    bool crying_worsened;
+
+    if (bpm_decrease > BPM_CHANGE_THRESHOLD)
+    {
+        bpm_improved = true;
+    }
+    else if (bpm_decrease < -BPM_CHANGE_THRESHOLD)
+    {
+        bpm_worsened = true;
+    }
+
+    if (crying_decrease > CRY_CHANGE_THRESHOLD)
+    {
+        crying_improved = true;
+    }
+    else if (crying_decrease < -CRY_CHANGE_THRESHOLD)
+    {
+        crying_worsened = true;
+    }
+
+    return (bpm_improved || crying_improved) && !(bpm_worsened || crying_worsened); // Returns true if either BPM or crying has improved and neither has worsened
 }
 
-// --Function for calculating stress based on heartbeat sensor--
+// --Function for calculating stress based on heartbeat input--
 float stressfromHeartbeat(float bpm)
 {
     float stress_heartbeat = (bpm - 40.0f) / 2.0f;
     return stress_heartbeat;
 }
 
-// --Function for calculating stress based on crying sensor--
+// --Function for calculating stress based on crying input--
 float stressfromCrying(float crying)
 {
     if (crying >= 100.0f)
@@ -169,10 +193,37 @@ bool SendMotorCommand(int frequency, int amplitude)
     }
 }
 // --Function for updating current baby BPM and crying level--
+
+void resetObservation(struct controller *baby)
+{
+    baby->last_rocking_change_time = 0;
+    baby->time_since_stability = 0;
+    updateStabilityReference(baby); // Reset stability reference values to current values
+
+    if (baby->initialized)
+    {
+        baby->bpm_derivative = 0.0f; // Reset derivatives to zero
+        baby->crying_derivative = 0.0f;
+    }
+}
+
+// --Function for updating values of baby crying and BPM--
 void updateValues(struct controller *baby, float bpm, float crying)
 {
-    baby->current_bpm = 75;    // Values should be in percent
-    baby->current_crying = 75; // Placeholder values, should be read from communication protocol
+
+    baby->previous_bpm = baby->current_bpm; // The next parts of the program are simply updating the previous values of BPM and crying to the current values so that we can calculate the derivative of stress change in the next step
+    baby->previous_crying = baby->current_crying;
+
+    baby->current_bpm = bpm;
+    baby->current_crying = crying;
+
+    if (baby->initialized)
+    {
+        baby->bpm_derivative = calculateDerivative(baby->current_bpm, baby->previous_bpm); // Calculate the derivative of BPM and crying only if the baby has been initialized (to avoid false readings)
+        baby->crying_derivative = calculateDerivative(baby->current_crying, baby->previous_crying);
+    }
+    baby->initialized = true; // We initialise the baby variable at the end to make sure we have recieved a first sample of measurements from the heartbeat and crying subgroup
+    // Otherwise, the first sample will be 0 and the derivative will be wrong and we will have a false reading of stress change.
 }
 
 // --Function to determine baby stress level--
@@ -220,13 +271,66 @@ float stressDerivative(float current_bpm, float last_bpm, float current_crying, 
     return stress_change;
 }
 
+void Observation(struct controller *baby)
+{
+
+    if (!stable && baby->last_rocking_change_time < MIN_RESPONSE)
+    {
+        return;
+    }
+}
+
+if (stable && baby->last_rocking_change_time >= NO_CHANGE_WAIT) // We want to check if the stress has changed over the waiting period (MIN_RESPONSE) and if it has not, we will conclude that the stress level is stable and we will move on to the next step in the matrix.
+{
+    incorrect_cell(baby);
+    return;
+}
+
+if (baby->last_rocking_change_time >= MAX_OBSERVATION)
+{
+    baby->current_state = FAULT;
+}
+
+void Observation(struct controller *baby)
+{
+    bool stable = is_stable(baby); // We want to first check if the baby's stress is stable before we can make any decisions about the next step in the matrix. If it is not stable, we will wait for a certain amount of time (MIN_RESPONSE) before making a decision. If it is stable, we will check if the stress has changed over the waiting period (MIN_RESPONSE) and if it has not, we will conclude that the stress level is stable and we will move on to the next step in the matrix.
+
+    if (baby->last_rocking_change_time < MIN_RESPONSE)
+    { // We're checking if enough time has passed by since we made the last change in rocking motion to make sure we don't make a decision too quickly as the stress calculation may not be correct.
+        return;
+    }
+    else if (stable && is_stress_decreasing(baby))
+    { // If the stress is stable and decreasing, we will move on to the next step in the matrix. If it is not decreasing, we will check if it has been stable for a certain amount of time (NO_CHANGE_WAIT) and if it has not, we will conclude that the stress level is stable and we will move on to the next step in the matrix.
+
+        if (baby->depth >= 8) // We want to make sure our system doesn't go out of bounds of the matrix and if it does, we will set the state to FAULT and return. This is a safety measure to prevent the system from crashing or behaving unexpectedly.
+        {
+            baby->current_state = FAULT;
+            return;
+        }
+
+        correct_cell(baby); // As long as the stress level is stable and has decreased, we will move on to the next step in the matrix and update the path with the new position. We will also reset the stability reference values to the current values so that we can compare them after the waiting period (MIN_RESPONSE) to see if the change has led to a decrease in stress level or not.
+        baby->current_state = PATHFINDING;
+        return;
+    }
+    else if (stable && baby->last_rocking_change_time >= NO_CHANGE_WAIT) // If the stress is stable and has not changed over the waiting period (NO_CHANGE_WAIT), we will conclude that the stress level is stable and we will move on to the next step in the matrix. We will also reset the stability reference values to the current values so that we can compare them after the waiting period (MIN_RESPONSE) to see if the change has led to a decrease in stress level or not.
+    {
+        incorrect_cell(baby); // We therefore conclude that the change in rocking motion has not led to a decrease in stress level and we will return to the previous position in the matrix and try the other neighbouring position. We will also reset the stability reference values to the current values so that we can compare them after the waiting period (MIN_RESPONSE) to see if the change has led to a decrease in stress level or not.
+        return;
+    }
+    else if (baby->last_rocking_change_time >= MAX_OBSERVATION)
+    {                                // If the stress is not stable and has not changed over the waiting period (MAX_OBSERVATION), we will conclude that something has gone wrong and we will set the state to FAULT and return. This is a safety measure to prevent the system from crashing or behaving unexpectedly.
+        baby->current_state = FAULT; // The algorithm essentially needs to be able to handle the case where the stress level is not stable and has not changed over the waiting period (MAX_OBSERVATION) and we will set the state to FAULT and return. This is a safety measure to prevent the system from crashing or behaving unexpectedly.
+        return;                      // If we do not account for this error case, the system may get stuck in an infinite loop and we will not be able to make any progress in finding the correct path through the matrix.
+    }
+}
+
 // --Function for finding path through the matrix--
-void pathfinding(struct controller *baby)
+void pathfinding(struct controller *baby) // This is the main function for the decision making algorithm which will be called in the main function and will be used to find the path through the matrix
 {
 
     bool check = new_cell(baby); // Program for decisions for testing next neighbouring cell
 
-    if (check == true)
+    if (check == true) // if there are remaining cells to be tested, we will send the command to the motors and update the baseline values of BPM and crying to the current values so that we can compare them after the waiting period (MIN_RESPONSE) to see if the change has led to a decrease in stress level or not.
     {
 
         baby->baseline_bpm = baby->current_bpm;
@@ -237,7 +341,8 @@ void pathfinding(struct controller *baby)
         if (SendMotorCommand(baby->command.frequency, baby->command.amplitude))
         {
             baby->last_rocking_change_time = 0;
-            baby->time time_since_stability = 0;
+            baby->time_since_stability = 0;
+            resetObservation(baby); // Reset stability reference values to current values
 
             baby->current_state = OBSERVATION;
         }
@@ -247,7 +352,8 @@ void pathfinding(struct controller *baby)
         }
     }
     else
-    {
+    { // check is false if there are no remaining cells to be tested, which means we have reached the end of the matrix and we will maintain the current position if it is K1 or return to the previous position if it is not K1.
+
         int frequency = baby->path[baby->depth].position.frequency;
         int amplitude = baby->path[baby->depth].position.amplitude;
 
@@ -260,11 +366,6 @@ void pathfinding(struct controller *baby)
             baby->current_state = FAULT;
         }
     }
-
-    // Next program is to check if our change was successful or not
-    // This is wrong so I'm making it a comment for reference:
-    // correct_cell (baby);
-    // (it executes the correct command regardless)
 }
 
 // --Function for checking if new cell has changed--
@@ -327,14 +428,34 @@ void correct_cell(struct controller *baby)
     baby->amp_tried = false;
 }
 
+void return_previous_step(struct controller *baby)
+{                                  // The logic for this function very similar to the observation function but in this case we want to look for previously recorded values of BPM and crying to see if we can recover from panic block or jump and return to the previous position in the matrix. We will also check if the stress is stable before making any decisions about the next step in the matrix.
+    bool stable = is_stable(baby); // We first need to check if we've reached a point where the stress is stable before we can make any decisions
+
+    float bpm_difference = fabsf(baby->current_bpm - baby->stability_reference_bpm); // We need to calculate the difference between the current bpm and the stability reference
+    float crying_difference = fabsf(baby->current_crying - baby->stability_reference_crying);
+
+    if (baby->last_rocking_change_time >= MIN_RESPONSE && stable && bpm_difference < BPM_MATCH_THRESHOLD && crying_difference < CRY_MATCH_THRESHOLD)
+    { // If the stress is stable and the current measurements are within the threshold of the stability reference values, we can consider the stress to be stable and we can make a decision about the next step in the matrix.
+
+        baby - current_state = PATHFINDING; // We will set the current state to PATHFINDING to continue the pathfinding algorithm and we will also reset the stability reference values to the current values so that we can compare them after the waiting period (MIN_RESPONSE) to see if the change has led to a decrease in stress level or not.
+        return;
+    }
+    else if (baby->last_rocking_change_time >= MAX_OBSERVATION)
+    { // If our algorithm doesn't make a change in a given time MAX_OBSERVATION, we will set the current state to FAULT and return. This is to make sure that the algorithm doesn't get stuck in an infinite loop and we can make progress in finding the correct path through the matrix.
+        baby->current_state = FAULT;
+        return;
+    }
+}
+
 // --Function for updating if the cell is incorrect--
 void incorrect_cell(struct controller *baby)
 {
     baby->command = baby->path[baby->depth].position;
 
-    if (SendMotorCommand(baby->command.frequency,
-                         baby->command.amplitude))
+    if (SendMotorCommand(baby->command.frequency, baby->command.amplitude))
     {
+        resetObservation(baby); // Reset stability reference values to current values
 
         baby->current_state = RETURN_PREVIOUS_STEP;
     }
@@ -345,20 +466,27 @@ void incorrect_cell(struct controller *baby)
 }
 
 // --Function for checking if stress is stable--
-bool is_stable(struct controller *baby)
+bool is_stable(struct controller *baby) // We essentially want to check if the current measurements of BPM and crying are within a certain threshold of the stability reference values. If they are, we can consider the stress to be stable. If not, we update the stability reference values and reset the stability timer.
 {
     float bpm_difference = fabsf(baby->current_bpm - baby->stability_reference_bpm);
     float crying_difference = fabsf(baby->current_crying - baby->stability_reference_crying);
 
     if (bpm_difference >= BPM_STABILITY_THRESHOLD || crying_difference >= CRY_STABILITY_THRESHOLD)
     {
-        baby->stability_reference_bpm = baby->current_bpm;
-        baby->stability_reference_crying = baby->current_crying;
-        baby->time_since_stability = 0; // Reset the stability timer
-        return false;                   // Not stable
+        updateStabilityReference(baby); // Update stability reference values if the current measurements are outside the threshold
+        baby->time_since_stability = 0; // Reset stability timer
+        return false;                   // Returning false since not stable
     }
+    baby->time_since_stability += SAMPLE_INTERVAL; // Increment stability timer if within threshold
 
-    return true; // Stable otherwise
+    if (baby->time_since_stability >= STABILITY_TIME)
+    {
+        return true; // Return true if stability timer has reached the required stability time
+    }
+    else
+    {
+        return false; // Return false if stability timer has not yet reached the required stability time
+    }
 }
 
 // --Function to compare stress levels between previous and new cells--
@@ -384,78 +512,73 @@ int main(void)
     /*
     -----------LIST OF CURRENT FUNCTIONS & VARIABLES---------------------
     FUNCTIONS
-
-    float stressfromHeartbeat(float bpm)                        // NOT IMPLEMENTED IN SKELETON YET heartbeat in bpm -> stress percentage
-    float stressfromCrying(float crying)                        // NOT IMPLEMENTED IN SKELETON YET crying volume(?) -> stress percentge, if stress is 50-100, it returns NAN
-    bool SendMotorCommand(int frequency, int amplitude)         // NOT IMPLEMENTED IN SKELETON YET if next matrix position exists, it prints it. else, it returns false.
-    void updateValues(struct controller *baby, float bpm, float crying) // NOT IMPLEMENTED IN SKELETON YET
-    int determineStressLevel(float current_bpm, float current_crying)   // NOT IMPLEMENTED IN SKELETON YET
-    void updateStabilityReference (struct controller *baby)             // NOT IMPLEMENTED IN SKELETON YET stress levels of the baby at the previous (verified correct) matrix position
-    float stressDerivative(float current_bpm, float last_bpm, float current_crying, float last_crying, float time_difference)   // NOT IMPLEMENTED IN SKELETON YET how fast the stress is changing (negative output if its going down)
-    void pathfinding(struct controller *baby)                   // NOT IMPLEMENTED IN SKELETON YET the algorithm for one step
-    bool new_cell (struct controller *baby)                     // NOT IMPLEMENTED IN SKELETON YET
-    void initialization_FA (struct controller *baby)            // NOT IMPLEMENTED IN SKELETON YET
-    void correct_cell (struct controller *baby)
-    void incorrect_cell (struct controller *baby)
-    bool is_stable (struct controller *baby)
-    bool compareStressLevels(float current_stress_level, float previous_stress_level)
+    --stress--
+    float stressfromHeartbeat(float bpm)                        // heartbeat in bpm -> stress percentage
+    float stressfromCrying(float crying)                        // crying volume(?) -> stress percentge, if stress is 50-100, it returns NAN
+    bool is_stable (struct controller *baby)                    // for checking if stress is stable
     float calculateDerivative(float current_value, float previous_value) // calculates derivative of bpm and stress level based on current and previous values and time difference
+    int determineStressLevel(float current_bpm, float current_crying)
+    float stressDerivative(float current_bpm, float last_bpm, float current_crying, float last_crying, float time_difference)   // how fast the stress is changing (negative output if its going down)
+    void resetObservation (struct controller *baby)             //to update stress levels baby
+    bool compareStressLevels(float current_stress_level, float previous_stress_level)   // compares stress level between new and previous cell
+
+    --other--
+    bool SendMotorCommand(int frequency, int amplitude)         // if next matrix position exists, it prints it. else, it returns false.
+    void updateValues(struct controller *baby, float bpm, float crying)
+    void updateStabilityReference (struct controller *baby)             // stress levels of the baby at the previous (verified correct) matrix position
+    void initialization_FA (struct controller *baby)
+
+    --matrix--
+    void pathfinding(struct controller *baby)                   // the algorithm for one step
+    bool new_cell (struct controller *baby)
+    void correct_cell (struct controller *baby)                 // function for updating when the cell is correct
+    void incorrect_cell (struct controller *baby)               // function for updating when the cell is incorrect
 
     VARIABLES
-    SAMPLE_INTERVAL             // NOT IMPLEMENTED IN SKELETON YET in ms
+    SAMPLE_INTERVAL             // in ms
     MIN_RESPONSE                // NOT IMPLEMENTED IN SKELETON YET wait time before making a decision
     MAX_OBSERVATION             // NOT IMPLEMENTED IN SKELETON YET max wait time before making a decision
     NO_CHANGE_WAIT              // NOT IMPLEMENTED IN SKELETON YET wait time before concludinging stress level is stable
-    STABILITY_TIME              // NOT IMPLEMENTED IN SKELETON YET wait time before concluding measurements are stable
+    STABILITY_TIME              // wait time before concluding measurements are stable
     PANIC_WAIT                  // NOT IMPLEMENTED IN SKELETON YET time delay for waiting under panic block
     MAX_RECOVERIES              // NOT IMPLEMENTED IN SKELETON YET max number of recovery attempts (resets after panic jump)
     BPM_CHANGE_THRESHOLD        // NOT IMPLEMENTED IN SKELETON YET threshold for stress level change heartbeat
-    BPM_STABILITY_THRESHOLD     // NOT IMPLEMENTED IN SKELETON YET until this threshold bpm is stable
+    BPM_STABILITY_THRESHOLD     // until this threshold bpm is stable
     BPM_MATCH_THRESHOLD         // NOT IMPLEMENTED IN SKELETON YET if the baby is at a different stress level than last attempt at the same position, but within the threshold range, it will match last time's stress level
     CRY_CHANGE_THRESHOLD        // NOT IMPLEMENTED IN SKELETON YET threshold for stress level change crying
-
-
-
-
+    CRY_STABILITY_THRESHOLD
     */
 
     /*
     -------------------SKELETON MAIN-------------------------------------
     int main(void){
-        initiate;                                                                           //what are all the things that need initiation?
+        pynq_init();
+        initialization_FA;                                                                  //are there other things that need initiation?
         do{
-            determine_next_position;                                                        //find function name and necessary inputs
-            if(next_position == up){                                                        //find variable names
-                go_up;                                                                      //find function name and necessary inputs
+            updateValues(struct controller *baby, float bpm, float crying)                  //what inputs?
+            if (is_stable(struct controller *baby) == FALSE){                               //what input?
+                wait(STABILITY_TIME);                                                       //there is no function for this i believe
             }
-            elseif(next_position == left){                                                  //find variable names
-                go_left;                                                                    //find function name and necessary inputs
+            determineStressLevel(float current_bpm, float current_crying);                  //what inputs?
+            pathfinding(struct controller *baby);                                           //what input?
+            if (stressDerivative > 0){
+                incorrect_cell(struct controller *baby);                                    //what input?
+                backtrack;                                                                  //this function doesnt exist yet i believe
             }
-            wait(MIN_RESPONSE);                                                             //find function name and necessary inputs
-            evaluate_stress_level;                                                          //find function name and necessary inputs
-            if (stress level >= last stress level && recovery attempts < MAX_RECOVERIES){   //find variable names
-                if(last_direction == up){                                                   //find variable names
-                    go_down;                                                                //find function name and necessary inputs
+            else{
+                if (is_stable(struct controller *baby) == FALSE){
+                    wait(STABILITY_TIME);                                                   //this function doesnt exist yet
                 }
-                elseif(last_direction == left){                                             //find variable names
-                    go_right;                                                               //find function name and necessary inputs
+                if (compareStressLevels == TRUE){
+                    correct_cell(struct controller *baby);
                 }
-                mark_direction_as_wrong;                                                    //find function name and necessary inputs
-                wait(NO_CHANGE_WAIT);                                                       //find function name and necessary inputs
-                evaluate_stress_derivative;                                                 //find function name and necessary inputs
-                if(stress_derivative == stable){                                            //find variable name
-                    restart_at_A5F5;                                                        //find function name and necessary inputs
-                    wait(PANIC_WAIT);                                                       //find function name and necessary inputs
+                else{
+                    incorrect_cell(struct controller *baby);
+                    backtrack;                                                              //this function doesnt exist yet
                 }
             }
-            evaluate_stress_derivative;                                                     //find function name and necessary inputs
-            if(stress_derivative != stable){                                                //find variable names
-                do{
-                    wait_minimum_wait_time;                                                 //find function name and necessary inputs
-                    evaluate_stress_derivative;                                             //find function name and necessary inputs
-                } while(stress_derivative != stable && wait_time < max_wait_time);          //find variable names
-            }
-        } while(position != A1F1);                                                          //find variable names
+            resetObservation(struct controller *baby);
+        } while(determineStressLevel < 0.20);
     }*/
     struct controller baby = {0}; // Initialising variable baby and the characteristic variables of the structures to 0.
     baby.depth = 0;
